@@ -8026,17 +8026,36 @@ async function runPdfExport(withBackground = false){
         for(const tile of grp.tiles){
           try {
             const ang = (((tile.angle || 0) % 360) + 360) % 360;
-            if(cb && (ang < 0.1 || ang > 359.9)){
+            if(cb){
               // Content-gebied van de volledige pagina exact op de tegel schalen,
-              // met een clip-kader zodat de rest van het artboard wegvalt
-              const tX = tile.mmLeft * MM_TO_PT + offsetXPt;
-              const tY = pageHPt - (tile.mmTop + tile.mmH) * MM_TO_PT - offsetYPt;
+              // met een clip-kader zodat de rest van het artboard wegvalt.
+              // Ook bij gedraaide tegels (v2.66.6): tot dan ging een gedraaide
+              // tegel naar drawAtTile, die het HELE artboard (met wit) in de
+              // tegel perste. Gevolg: vervormde logo's zodra de opvul-functie
+              // ze kantelde, wat op A3/A4/A5 veel vaker gebeurt dan op DTF.
+              const swp = isDimSwapped(ang);
+              const bW = (swp ? tile.mmH : tile.mmW) * MM_TO_PT;
+              const bH = (swp ? tile.mmW : tile.mmH) * MM_TO_PT;
+              const cx = tile.mmLeft * MM_TO_PT + bW / 2 + offsetXPt;
+              const cy = pageHPt - (tile.mmTop * MM_TO_PT + bH / 2) - offsetYPt;
+              // Ongedraaide (logische) tegel, gecentreerd op het midden van de bbox
               const tW = tile.mmW * MM_TO_PT, tH = tile.mmH * MM_TO_PT;
+              const tX = cx - tW / 2, tY = cy - tH / 2;
               const sx = tW / Math.max(cb.right - cb.left, 0.01);
               const sy = tH / Math.max(cb.top - cb.bottom, 0.01);
               const P = window.PDFLib;
+              page.pushOperators(P.pushGraphicsState());
+              if(ang > 0.1 && ang < 359.9){
+                // Zelfde rotatie als drawAtTile: rond het bbox-midden
+                const rad = -(ang * Math.PI / 180);
+                const cos = Math.cos(rad), sin = Math.sin(rad);
+                page.pushOperators(P.concatTransformationMatrix(
+                  cos, sin, -sin, cos,
+                  cx - cos*cx + sin*cy,
+                  cy - sin*cx - cos*cy
+                ));
+              }
               page.pushOperators(
-                P.pushGraphicsState(),
                 P.moveTo(tX, tY), P.lineTo(tX + tW, tY), P.lineTo(tX + tW, tY + tH), P.lineTo(tX, tY + tH),
                 P.closePath(), P.clip(), P.endPath(),
               );
