@@ -1,3 +1,13 @@
+# Gangsheet Builder v2.66.6 · 14-12-2026
+
+Te uploaden: app.js, index.html
+
+## Gedraaide logo's met kleurverloop niet meer vervormd in de export
+- Bij een logo met kleurverloop (EPS, AI of PDF) en wit rond het artboard werd een gedraaide kopie vervormd geëxporteerd: het hele artboard, inclusief het wit, werd in de tegel geperst. Een logo van 42 × 90 mm kwam er als ongeveer 18 × 68 mm uit, platgedrukt.
+- Het gold voor de drukproef én de print-ready PDF. Op A3/A4/A5 zag je het het vaakst, omdat opvullen daar logo's kantelt om er meer op het vel te krijgen. Op een DTF-rol blijven ze meestal recht staan.
+- Gedraaide tegels worden nu net als rechte tegels bijgesneden tot het logo zelf.
+- Nieuwe test: gedraaid logo met kleurverloop en wit rond het artboard moet op de juiste maat in de export komen.
+
 # Gangsheet Builder v2.66.5 · 27-11-2026
 
 Te uploaden: app.js, index.html

@@ -176,3 +176,93 @@ test('A3-PDF op A3-vel blijft 1-op-1', async ({ page, context }) => {
   }
   expect(problems, problems.join('\n')).toEqual([]);
 });
+
+// Maakt een PDF met wit rond het logo (artboard 120 × 100 mm, logo 90 × 42 mm)
+// en een kleurverloop, zodat hij via Track 2 (embedPdf + cropbox) exporteert.
+async function gradientPdfWithWhitespace() {
+  const { PDFName, pushGraphicsState, popGraphicsState, rectangle, clip, endPath, PDFOperator } = require('pdf-lib');
+  const mm = 72 / 25.4;
+  const doc = await PDFDocument.create();
+  const pg = doc.addPage([120 * mm, 100 * mm]);
+  const fn = doc.context.obj({ FunctionType: 2, Domain: [0, 1], C0: [0.9, 0.1, 0.1], C1: [0.1, 0.2, 0.9], N: 1 });
+  const sh = doc.context.register(doc.context.obj({
+    ShadingType: 2, ColorSpace: 'DeviceRGB', Coords: [15 * mm, 0, 105 * mm, 0], Function: fn, Extend: [true, true],
+  }));
+  pg.node.Resources().set(PDFName.of('Shading'), doc.context.obj({ Sh1: sh }));
+  pg.pushOperators(
+    pushGraphicsState(),
+    rectangle(15 * mm, 29 * mm, 90 * mm, 42 * mm), clip(), endPath(),
+    PDFOperator.of('sh', [PDFName.of('Sh1')]),
+    popGraphicsState(),
+  );
+  return doc.save();
+}
+
+// Tot v2.66.5 werd een gedraaid logo met kleurverloop en wit rond het artboard
+// vervormd geëxporteerd: het hele artboard werd in de tegel geperst. Op A3/A4/A5
+// kantelt opvullen logo's vaak, dus daar zag je het in de drukproef.
+test('gedraaid logo met kleurverloop exporteert onvervormd', async ({ page, context }) => {
+  const problems = await openBuilder(page, context);
+  const logs = [];
+  page.on('console', (m) => logs.push(m.text()));
+
+  const file = test.info().outputPath('verloop-met-wit.pdf');
+  fs.writeFileSync(file, await gradientPdfWithWhitespace());
+
+  await page.evaluate(() => switchSheetFormat('a5'));
+  await page.locator('#fileInput').setInputFiles(file);
+  await expect
+    .poll(() => page.evaluate(() => canvas.getObjects().filter((o) => o._mmW != null).length), { timeout: 60_000 })
+    .toBe(1);
+
+  // Kantelen zoals opvullen dat doet, en de vector-SVG-route uitschakelen zodat
+  // het logo zeker via Track 2 gaat (zoals de EPS uit de klantcase).
+  const tile = await page.evaluate(() => {
+    const o = canvas.getObjects().find((x) => x._mmW != null);
+    o._svgSource = null;
+    svgSourceStore.delete(o._originalId);
+    o.rotate(90);
+    o.setCoords();
+    syncMmFromPx(o);
+    const r = o.getBoundingRect(true, true);
+    o.set({ left: o.left - r.left + 10 * displayPxPerMm, top: o.top - r.top + 10 * displayPxPerMm });
+    o.setCoords();
+    syncMmFromPx(o);
+    return { left: o._mmLeft, top: o._mmTop, w: o._mmW, h: o._mmH, crop: !!o._pdfCropBox };
+  });
+  expect(tile.crop).toBe(true);
+
+  const downloadPromise = page.waitForEvent('download', { timeout: 60_000 });
+  await page.locator('#exportBtn').click();
+  const bytes = fs.readFileSync(await (await downloadPromise).path());
+  expect(logs.some((l) => /Classification: 0 SVG vector, 1 PDF embed/.test(l)), logs.join('\n')).toBe(true);
+
+  // Export renderen en de bbox van het gekleurde gebied meten (in mm)
+  const box = await page.evaluate(async (b64) => {
+    const data = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    const pdf = await pdfjsLib.getDocument({ data, isEvalSupported: false }).promise;
+    const pg = await pdf.getPage(1);
+    const scale = 4;
+    const vp = pg.getViewport({ scale });
+    const c = document.createElement('canvas');
+    c.width = Math.ceil(vp.width); c.height = Math.ceil(vp.height);
+    await pg.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
+    const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+    let x0 = c.width, y0 = c.height, x1 = -1, y1 = -1;
+    for (let y = 0; y < c.height; y++) for (let x = 0; x < c.width; x++) {
+      const i = (y * c.width + x) * 4;
+      // pdf.js rendert op wit; tel alleen duidelijk gekleurde pixels
+      if (Math.max(d[i], d[i + 1], d[i + 2]) - Math.min(d[i], d[i + 1], d[i + 2]) > 60) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+    }
+    const pxPerMm = scale * 72 / 25.4;
+    return { left: x0 / pxPerMm, top: y0 / pxPerMm, w: (x1 - x0 + 1) / pxPerMm, h: (y1 - y0 + 1) / pxPerMm };
+  }, bytes.toString('base64'));
+
+  console.log(`gedraaid-test: tegel ${tile.h.toFixed(1)} × ${tile.w.toFixed(1)} mm, export ${box.w.toFixed(1)} × ${box.h.toFixed(1)} mm`);
+  // Gedraaid: zichtbare breedte = logische hoogte en andersom
+  expect(Math.abs(box.left - tile.left)).toBeLessThan(1);
+  expect(Math.abs(box.top - tile.top)).toBeLessThan(1);
+  expect(Math.abs(box.w - tile.h)).toBeLessThan(1);
+  expect(Math.abs(box.h - tile.w)).toBeLessThan(1);
+  expect(problems, problems.join('\n')).toEqual([]);
+});
