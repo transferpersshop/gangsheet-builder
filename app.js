@@ -3237,6 +3237,66 @@ function _svgExportRisk(svgText){
   return null;
 }
 
+/* Gestapelde clips uit elkaar halen (v2.66.7).
+   Een <clipPath> mag zelf een clip-path hebben: de uitsnede is dan de
+   doorsnede van beide. pdf.js (SVGGraphics) schrijft dat zo zodra een PDF
+   meerdere clips achter elkaar zet. Cairo/Inkscape doet dat bij elk
+   kleurverloop: kader → vorm van het logo → vlak van het verloop.
+   svg2pdf 2.2.0 volgt die verwijzing niet en past alleen de laatste clip
+   toe. De vorm van het logo viel dan weg en het verloop kwam als kaal
+   gedraaid vlak in de drukproef en de print-ready PDF.
+
+   Oplossing: elk element dat zo'n ketting gebruikt in geneste groepen
+   zetten, één groep per schakel. Dat kan svg2pdf wél, en het is hetzelfde
+   beeld. Een transform op het element verhuist naar de buitenste groep,
+   want alle clips in de ketting gelden in het assenstelsel van het element. */
+function _svgUnchainClipPaths(svgEl){
+  const SVGNS = 'http://www.w3.org/2000/svg';
+  const doc = svgEl.ownerDocument;
+  const refOf = el => {
+    const v = el.getAttribute('clip-path') || (el.style && el.style.clipPath) || '';
+    const m = /url\(\s*["']?#([^"')\s]+)["']?\s*\)/.exec(v);
+    return m ? m[1] : null;
+  };
+  const clips = new Map();
+  for(const cp of svgEl.querySelectorAll('clipPath')){
+    const id = cp.getAttribute('id');
+    if(id) clips.set(id, cp);
+  }
+  const parentOf = new Map();
+  for(const [id, cp] of clips){
+    const r = refOf(cp);
+    if(r && r !== id && clips.has(r)) parentOf.set(id, r);
+  }
+  if(!parentOf.size) return 0;
+
+  let n = 0;
+  for(const el of Array.from(svgEl.querySelectorAll('[clip-path], [style*="clip-path"]'))){
+    if(el.localName === 'clipPath' || !el.parentNode || el === svgEl) continue;
+    const id = refOf(el);
+    if(!id || !parentOf.has(id)) continue;
+    let outer = el;
+    const seen = new Set([id]);
+    for(let p = parentOf.get(id); p && !seen.has(p); p = parentOf.get(p)){
+      seen.add(p);
+      const g = doc.createElementNS(SVGNS, 'g');
+      g.setAttribute('clip-path', `url(#${p})`);
+      outer.parentNode.replaceChild(g, outer);
+      g.appendChild(outer);
+      outer = g;
+    }
+    const tf = el.getAttribute('transform');
+    if(tf && outer !== el){ el.removeAttribute('transform'); outer.setAttribute('transform', tf); }
+    n++;
+  }
+  for(const id of parentOf.keys()){
+    const cp = clips.get(id);
+    cp.removeAttribute('clip-path');
+    if(cp.style && cp.style.clipPath) cp.style.clipPath = '';
+  }
+  return n;
+}
+
 function loadSvg(svgText, name, extra, presetSpot){
   // Kleurnotaties die svg2pdf niet aankan meteen platslaan (v2.57.0),
   // zodat _svgSource, de kleurherkenning en de export dezelfde waarden zien.
@@ -7882,6 +7942,12 @@ async function runPdfExport(withBackground = false){
             const ah = parseFloat(svgEl.getAttribute('height')) || 100;
             svgEl.setAttribute('viewBox', `0 0 ${aw} ${ah}`);
           }
+
+          // Gestapelde clips (clipPath met eigen clip-path) kan svg2pdf niet
+          // aan; hier omzetten naar geneste groepen (v2.66.7). Bewust bij de
+          // export, zodat ook al opgeslagen projecten goed uitkomen.
+          const unchained = _svgUnchainClipPaths(svgEl);
+          if(unchained) console.log(`[GSB SVG] ${grp.sample._name || oid}: ${unchained} gestapelde clip(s) omgezet naar geneste groepen`);
 
           // 3. Read viewBox — this is the SVG's native coordinate system.
           const vbParts = svgEl.getAttribute('viewBox').split(/[\s,]+/).map(Number);

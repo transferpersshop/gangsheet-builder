@@ -1,3 +1,14 @@
+# Gangsheet Builder v2.66.7 · 16-12-2026
+
+Te uploaden: app.js, index.html
+
+## Logo's uit Inkscape/Cairo met kleurverloop komen weer goed in de export
+- Bij een PDF met kleurverloop uit Inkscape of een andere Cairo-export stond het logo goed op het vel, maar in de drukproef en de print-ready PDF zag je alleen grote gekleurde vlakken. De vorm van het logo was weg.
+- Oorzaak: zo'n PDF zet per kleurverloop drie uitsneden achter elkaar (kader, vorm, vlak van het verloop). De vector-export paste alleen de laatste toe.
+- De export zet die gestapelde uitsneden nu om naar geneste groepen. Het logo blijft vector.
+- Dit werkt ook voor projecten die al opgeslagen zijn: opnieuw exporteren is genoeg, opnieuw uploaden hoeft niet.
+- Nieuwe test: logo met drie gestapelde uitsneden en een kleurverloop moet met de juiste vorm in de export komen.
+
 # Gangsheet Builder v2.66.6 · 14-12-2026
 
 Te uploaden: app.js, index.html

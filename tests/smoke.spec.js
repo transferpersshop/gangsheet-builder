@@ -198,6 +198,29 @@ async function gradientPdfWithWhitespace() {
   return doc.save();
 }
 
+// Rendert de export en meet de bbox van het gekleurde gebied (in mm).
+async function colouredBox(page, bytes) {
+  return page.evaluate(async (b64) => {
+    const data = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    const pdf = await pdfjsLib.getDocument({ data, isEvalSupported: false }).promise;
+    const pg = await pdf.getPage(1);
+    const scale = 4;
+    const vp = pg.getViewport({ scale });
+    const c = document.createElement('canvas');
+    c.width = Math.ceil(vp.width); c.height = Math.ceil(vp.height);
+    await pg.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
+    const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+    let x0 = c.width, y0 = c.height, x1 = -1, y1 = -1, n = 0;
+    for (let y = 0; y < c.height; y++) for (let x = 0; x < c.width; x++) {
+      const i = (y * c.width + x) * 4;
+      // pdf.js rendert op wit; tel alleen duidelijk gekleurde pixels
+      if (Math.max(d[i], d[i + 1], d[i + 2]) - Math.min(d[i], d[i + 1], d[i + 2]) > 60) { n++; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+    }
+    const pxPerMm = scale * 72 / 25.4;
+    return { left: x0 / pxPerMm, top: y0 / pxPerMm, w: (x1 - x0 + 1) / pxPerMm, h: (y1 - y0 + 1) / pxPerMm, fill: n / ((x1 - x0 + 1) * (y1 - y0 + 1)) };
+  }, bytes.toString('base64'));
+}
+
 // Tot v2.66.5 werd een gedraaid logo met kleurverloop en wit rond het artboard
 // vervormd geëxporteerd: het hele artboard werd in de tegel geperst. Op A3/A4/A5
 // kantelt opvullen logo's vaak, dus daar zag je het in de drukproef.
@@ -237,26 +260,7 @@ test('gedraaid logo met kleurverloop exporteert onvervormd', async ({ page, cont
   const bytes = fs.readFileSync(await (await downloadPromise).path());
   expect(logs.some((l) => /Classification: 0 SVG vector, 1 PDF embed/.test(l)), logs.join('\n')).toBe(true);
 
-  // Export renderen en de bbox van het gekleurde gebied meten (in mm)
-  const box = await page.evaluate(async (b64) => {
-    const data = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-    const pdf = await pdfjsLib.getDocument({ data, isEvalSupported: false }).promise;
-    const pg = await pdf.getPage(1);
-    const scale = 4;
-    const vp = pg.getViewport({ scale });
-    const c = document.createElement('canvas');
-    c.width = Math.ceil(vp.width); c.height = Math.ceil(vp.height);
-    await pg.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
-    const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
-    let x0 = c.width, y0 = c.height, x1 = -1, y1 = -1;
-    for (let y = 0; y < c.height; y++) for (let x = 0; x < c.width; x++) {
-      const i = (y * c.width + x) * 4;
-      // pdf.js rendert op wit; tel alleen duidelijk gekleurde pixels
-      if (Math.max(d[i], d[i + 1], d[i + 2]) - Math.min(d[i], d[i + 1], d[i + 2]) > 60) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
-    }
-    const pxPerMm = scale * 72 / 25.4;
-    return { left: x0 / pxPerMm, top: y0 / pxPerMm, w: (x1 - x0 + 1) / pxPerMm, h: (y1 - y0 + 1) / pxPerMm };
-  }, bytes.toString('base64'));
+  const box = await colouredBox(page, bytes);
 
   console.log(`gedraaid-test: tegel ${tile.h.toFixed(1)} × ${tile.w.toFixed(1)} mm, export ${box.w.toFixed(1)} × ${box.h.toFixed(1)} mm`);
   // Gedraaid: zichtbare breedte = logische hoogte en andersom
@@ -264,5 +268,68 @@ test('gedraaid logo met kleurverloop exporteert onvervormd', async ({ page, cont
   expect(Math.abs(box.top - tile.top)).toBeLessThan(1);
   expect(Math.abs(box.w - tile.h)).toBeLessThan(1);
   expect(Math.abs(box.h - tile.w)).toBeLessThan(1);
+  expect(problems, problems.join('\n')).toEqual([]);
+});
+
+// Een PDF zoals Cairo/Inkscape die schrijft: drie clips achter elkaar (kader,
+// vorm, vlak van het verloop) en dan pas het kleurverloop. De vorm bestaat uit
+// twee stroken van 10 × 30 mm met 20 mm wit ertussen (samen 40 × 30 mm); het
+// verloopvlak is 80 × 60 mm.
+async function stackedClipGradientPdf() {
+  const { PDFName, pushGraphicsState, popGraphicsState, rectangle, clip, endPath, PDFOperator } = require('pdf-lib');
+  const mm = 72 / 25.4;
+  const doc = await PDFDocument.create();
+  const pg = doc.addPage([100 * mm, 80 * mm]);
+  const fn = doc.context.obj({ FunctionType: 2, Domain: [0, 1], C0: [0.9, 0.1, 0.1], C1: [0.1, 0.2, 0.9], N: 1 });
+  const sh = doc.context.register(doc.context.obj({
+    ShadingType: 2, ColorSpace: 'DeviceRGB', Coords: [10 * mm, 0, 90 * mm, 0], Function: fn, Extend: [true, true],
+  }));
+  pg.node.Resources().set(PDFName.of('Shading'), doc.context.obj({ Sh1: sh }));
+  pg.pushOperators(
+    pushGraphicsState(),
+    rectangle(5 * mm, 5 * mm, 90 * mm, 70 * mm), clip(), endPath(),
+    rectangle(30 * mm, 25 * mm, 10 * mm, 30 * mm), rectangle(60 * mm, 25 * mm, 10 * mm, 30 * mm), clip(), endPath(),
+    pushGraphicsState(),
+    rectangle(10 * mm, 10 * mm, 80 * mm, 60 * mm), clip(), endPath(),
+    PDFOperator.of('sh', [PDFName.of('Sh1')]),
+    popGraphicsState(),
+    popGraphicsState(),
+  );
+  return doc.save();
+}
+
+// Tot v2.66.6 paste de vector-export bij gestapelde clips alleen de laatste
+// toe: de vorm van het logo viel weg en het hele verloopvlak kwam op het vel.
+test('logo met gestapelde clips exporteert met de juiste vorm', async ({ page, context }) => {
+  const problems = await openBuilder(page, context);
+  const logs = [];
+  page.on('console', (m) => logs.push(m.text()));
+
+  const file = test.info().outputPath('gestapelde-clips.pdf');
+  fs.writeFileSync(file, await stackedClipGradientPdf());
+  await page.locator('#fileInput').setInputFiles(file);
+  await expect
+    .poll(() => page.evaluate(() => canvas.getObjects().filter((o) => o._mmW != null).length), { timeout: 60_000 })
+    .toBe(1);
+  const tile = await page.evaluate(() => {
+    const o = canvas.getObjects().find((x) => x._mmW != null);
+    return { w: o._mmW, h: o._mmH };
+  });
+
+  const downloadPromise = page.waitForEvent('download', { timeout: 60_000 });
+  await page.locator('#exportBtn').click();
+  const bytes = fs.readFileSync(await (await downloadPromise).path());
+  // De test zegt alleen iets als het logo via de vector-route (svg2pdf) gaat
+  expect(logs.some((l) => /Classification: 1 SVG vector/.test(l)), logs.join('\n')).toBe(true);
+
+  const box = await colouredBox(page, bytes);
+  console.log(`clip-test: tegel ${tile.w.toFixed(1)} × ${tile.h.toFixed(1)} mm, export ${box.w.toFixed(1)} × ${box.h.toFixed(1)} mm, ${(box.fill * 100).toFixed(0)}% gevuld`);
+  expect(Math.abs(tile.w - 40)).toBeLessThan(1);
+  expect(Math.abs(tile.h - 30)).toBeLessThan(1);
+  expect(Math.abs(box.w - 40)).toBeLessThan(1);
+  expect(Math.abs(box.h - 30)).toBeLessThan(1);
+  // Het wit tussen de stroken moet wit blijven: de helft van het kader is gekleurd.
+  // Zonder de vorm-clip is het hele kader gevuld (fill ≈ 1).
+  expect(Math.abs(box.fill - 0.5)).toBeLessThan(0.05);
   expect(problems, problems.join('\n')).toEqual([]);
 });
