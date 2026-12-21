@@ -1,3 +1,16 @@
+# Gangsheet Builder v2.66.8 · 21-12-2026
+
+Te uploaden: app.js, index.html
+
+## Logo's raken op het vel niet meer ongemerkt uit verhouding
+- Aanleiding: een export waarin een liggend logo (181 × 55 mm van zichzelf) als staand vak van 38,5 × 70,6 mm stond. De export deed wat het vel zei, het logo was al op het vel vervormd. Dat kon op drie manieren gebeuren.
+- Shift + hoek slepen schaalde vrij in plaats van in verhouding. Dat is de standaard van de tekenbibliotheek en stond niet uit. Slepen is nu altijd in verhouding.
+- Bij een selectie van meerdere logo's stonden de zijhendels aan. Die zijn nu verborgen, net als bij een los logo. Buiten de handmatige modus heeft een selectie ook geen vrije draaihendel meer. Draaien kan met de knop.
+- Bij een vrije hoek (handmatige modus) werd de maat van het omhullende vak opgeslagen als logomaat. Bij de volgende herindeling was het logo dan echt vervormd. De maat komt nu uit de schaal van het logo en klopt bij elke hoek. Ook de export plaatst een logo op een vrije hoek nu op de juiste maat.
+- Nieuw vangnet bij exporteren: staat een logo meer dan 3% uit verhouding, dan krijg je eerst een melding met de naam en de maat. Je kunt terug of toch exporteren.
+- Herstellen is simpel: klik het logo aan en typ de breedte of hoogte opnieuw in met het slotje dicht. De builder pakt dan de verhouding van het logo zelf. Wie de verhouding bewust loslaat (slotje open), houdt die.
+- Vier nieuwe tests: Shift-slepen, selectie schalen, vrije hoek, en de melding met herstel.
+
 # Gangsheet Builder v2.66.7 · 16-12-2026
 
 Te uploaden: app.js, index.html

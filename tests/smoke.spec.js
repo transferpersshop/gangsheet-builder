@@ -333,3 +333,147 @@ test('logo met gestapelde clips exporteert met de juiste vorm', async ({ page, c
   expect(Math.abs(box.fill - 0.5)).toBeLessThan(0.05);
   expect(problems, problems.join('\n')).toEqual([]);
 });
+
+// Afspraak: een logo raakt op het vel niet ongemerkt uit verhouding (v2.66.8).
+// Aanleiding: een export waarin een liggend logo van 181 x 55 mm als staand
+// vak van 38,5 x 70,6 mm stond, en dus ruim 5x ingedrukt werd gedrukt.
+const WIDE_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="513.6" height="156.9" viewBox="0 0 513.6 156.9">'
+  + '<rect width="513.6" height="156.9" fill="#ff5a00"/><circle cx="80" cy="78" r="50" fill="#fff"/></svg>';
+const WIDE_RATIO = 513.6 / 156.9;
+
+async function placeWide(page, n) {
+  const file = test.info().outputPath('liggend.svg');
+  fs.writeFileSync(file, WIDE_SVG);
+  for (let i = 0; i < n; i++) {
+    await page.locator('#fileInput').setInputFiles(file);
+    await expect
+      .poll(() => page.evaluate(() => canvas.getObjects().filter((o) => o._mmW != null).length), { timeout: 20_000 })
+      .toBe(i + 1);
+  }
+}
+const logoSizes = (page) => page.evaluate(() => canvas.getObjects().filter((o) => o._mmW != null)
+  .map((o) => ({ w: o._mmW, h: o._mmH, scaleRatio: o.scaleX / o.scaleY, angle: o.angle })));
+// Paginacoordinaten van een hendel van het geselecteerde object
+const handleAt = (page, key) => page.evaluate((k) => {
+  const a = canvas.getActiveObject();
+  a.setCoords();
+  const r = canvas.upperCanvasEl.getBoundingClientRect();
+  return { x: r.left + a.oCoords[k].x, y: r.top + a.oCoords[k].y, visible: a.isControlVisible(k) };
+}, key);
+
+test('Shift + hoek slepen houdt het logo in verhouding', async ({ page, context }) => {
+  const problems = await openBuilder(page, context);
+  await placeWide(page, 1);
+  await page.evaluate(() => { canvas.setActiveObject(canvas.getObjects().find((o) => o._mmW != null)); canvas.renderAll(); });
+
+  const before = (await logoSizes(page))[0];
+  const h = await handleAt(page, 'br');
+  await page.keyboard.down('Shift');
+  await page.mouse.move(h.x, h.y);
+  await page.mouse.down();
+  await page.mouse.move(h.x - 40, h.y + 70, { steps: 10 });
+  await page.mouse.up();
+  await page.keyboard.up('Shift');
+
+  const after = (await logoSizes(page))[0];
+  expect(after.w, 'het logo moet wel geschaald zijn').not.toBeCloseTo(before.w, 0);
+  expect(after.w / after.h).toBeCloseTo(WIDE_RATIO, 1);
+  expect(after.scaleRatio).toBeCloseTo(1, 2);
+  expect(problems, problems.join('\n')).toEqual([]);
+});
+
+test('meervoudige selectie: geen zijhendels en schalen blijft in verhouding', async ({ page, context }) => {
+  const problems = await openBuilder(page, context);
+  await placeWide(page, 2);
+  await page.evaluate(() => {
+    const objs = canvas.getObjects().filter((o) => o._mmW != null);
+    canvas.setActiveObject(new fabric.ActiveSelection(objs, { canvas }));
+    canvas.requestRenderAll();
+  });
+  for (const key of ['ml', 'mr', 'mt', 'mb']) expect((await handleAt(page, key)).visible, `zijhendel ${key}`).toBe(false);
+  expect((await handleAt(page, 'mtr')).visible, 'vrije draaihendel buiten handmatige modus').toBe(false);
+
+  const h = await handleAt(page, 'br');
+  await page.mouse.move(h.x, h.y);
+  await page.mouse.down();
+  await page.mouse.move(h.x - 60, h.y - 10, { steps: 10 });
+  await page.mouse.up();
+  await page.evaluate(() => { canvas.discardActiveObject(); repackAll(); });
+  for (const s of await logoSizes(page)) {
+    expect(s.w / s.h).toBeCloseTo(WIDE_RATIO, 1);
+    expect(s.scaleRatio).toBeCloseTo(1, 2);
+  }
+  expect(problems, problems.join('\n')).toEqual([]);
+});
+
+test('vrije hoek in handmatige modus vervormt het logo niet', async ({ page, context }) => {
+  const problems = await openBuilder(page, context);
+  await placeWide(page, 2);
+  const before = await logoSizes(page);
+
+  // Los logo op 16 graden, daarna een selectie van beide logo's op 16 graden
+  await page.evaluate(() => {
+    state.manualMode = true; _updateManualModeUI();
+    const objs = canvas.getObjects().filter((o) => o._mmW != null);
+    const o = objs[0];
+    canvas.setActiveObject(o);
+    o.rotate(16); o.setCoords();
+    o.fire('rotating'); o.fire('modified'); canvas.fire('object:modified', { target: o });
+    canvas.discardActiveObject();
+    const sel = new fabric.ActiveSelection(objs, { canvas });
+    canvas.setActiveObject(sel);
+    sel.rotate(16); sel.setCoords();
+    canvas.fire('object:modified', { target: sel });
+    canvas.discardActiveObject();
+  });
+  let now = await logoSizes(page);
+  now.forEach((s, i) => {
+    expect(s.w).toBeCloseTo(before[i].w, 1);
+    expect(s.h).toBeCloseTo(before[i].h, 1);
+  });
+
+  // Terug naar automatisch indelen: logo's staan weer recht en op maat
+  await page.evaluate(() => { state.manualMode = false; _updateManualModeUI(); repackAll(); });
+  now = await logoSizes(page);
+  now.forEach((s, i) => {
+    expect(s.w).toBeCloseTo(before[i].w, 1);
+    expect(s.h).toBeCloseTo(before[i].h, 1);
+    expect(s.scaleRatio).toBeCloseTo(1, 2);
+  });
+  expect(problems, problems.join('\n')).toEqual([]);
+});
+
+test('logo uit verhouding: waarschuwing bij export, maat intypen herstelt het', async ({ page, context }) => {
+  const problems = await openBuilder(page, context);
+  await placeWide(page, 1);
+
+  // Toestand uit de praktijk nabootsen: liggend logo als staand vak
+  await page.evaluate(() => {
+    const o = canvas.getObjects().find((x) => x._mmW != null);
+    o._mmW = 38.5; o._mmH = 70.6;
+    o.scaleX = (o._mmW * displayPxPerMm) / o.width;
+    o.scaleY = (o._mmH * displayPxPerMm) / o.height;
+    o.setCoords(); canvas.requestRenderAll();
+  });
+  expect(await page.evaluate(() => _ratioOffLogos().length)).toBe(1);
+
+  // Export vraagt eerst om bevestiging en start niet vanzelf
+  let downloads = 0;
+  page.on('download', () => { downloads++; });
+  await page.locator('#exportBtn').click();
+  await expect(page.getByText('Logo uit verhouding')).toBeVisible();
+  await page.getByRole('button', { name: /annuleren|cancel/i }).click();
+  await page.waitForTimeout(1500);
+  expect(downloads).toBe(0);
+
+  // Breedte intypen met het slotje dicht zet de verhouding terug
+  await page.evaluate(() => {
+    canvas.setActiveObject(canvas.getObjects().find((x) => x._mmW != null));
+    setSizeMm('w', state.unit === 'cm' ? 7.06 : 70.6);
+  });
+  const s = (await logoSizes(page))[0];
+  expect(s.w).toBeCloseTo(70.6, 1);
+  expect(s.w / s.h).toBeCloseTo(WIDE_RATIO, 1);
+  expect(await page.evaluate(() => _ratioOffLogos().length)).toBe(0);
+  expect(problems, problems.join('\n')).toEqual([]);
+});
