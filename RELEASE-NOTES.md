@@ -1,3 +1,27 @@
+# Gangsheet Builder v2.66.8 · 21-12-2026
+
+Te uploaden: app.js, index.html
+
+## Logo's raken op het vel niet meer ongemerkt uit verhouding
+- Aanleiding: een export waarin een liggend logo (181 × 55 mm van zichzelf) als staand vak van 38,5 × 70,6 mm stond. De export deed wat het vel zei, het logo was al op het vel vervormd. Dat kon op drie manieren gebeuren.
+- Shift + hoek slepen schaalde vrij in plaats van in verhouding. Dat is de standaard van de tekenbibliotheek en stond niet uit. Slepen is nu altijd in verhouding.
+- Bij een selectie van meerdere logo's stonden de zijhendels aan. Die zijn nu verborgen, net als bij een los logo. Buiten de handmatige modus heeft een selectie ook geen vrije draaihendel meer. Draaien kan met de knop.
+- Bij een vrije hoek (handmatige modus) werd de maat van het omhullende vak opgeslagen als logomaat. Bij de volgende herindeling was het logo dan echt vervormd. De maat komt nu uit de schaal van het logo en klopt bij elke hoek. Ook de export plaatst een logo op een vrije hoek nu op de juiste maat.
+- Nieuw vangnet bij exporteren: staat een logo meer dan 3% uit verhouding, dan krijg je eerst een melding met de naam en de maat. Je kunt terug of toch exporteren.
+- Herstellen is simpel: klik het logo aan en typ de breedte of hoogte opnieuw in met het slotje dicht. De builder pakt dan de verhouding van het logo zelf. Wie de verhouding bewust loslaat (slotje open), houdt die.
+- Vier nieuwe tests: Shift-slepen, selectie schalen, vrije hoek, en de melding met herstel.
+
+# Gangsheet Builder v2.66.7 · 16-12-2026
+
+Te uploaden: app.js, index.html
+
+## Logo's uit Inkscape/Cairo met kleurverloop komen weer goed in de export
+- Bij een PDF met kleurverloop uit Inkscape of een andere Cairo-export stond het logo goed op het vel, maar in de drukproef en de print-ready PDF zag je alleen grote gekleurde vlakken. De vorm van het logo was weg.
+- Oorzaak: zo'n PDF zet per kleurverloop drie uitsneden achter elkaar (kader, vorm, vlak van het verloop). De vector-export paste alleen de laatste toe.
+- De export zet die gestapelde uitsneden nu om naar geneste groepen. Het logo blijft vector.
+- Dit werkt ook voor projecten die al opgeslagen zijn: opnieuw exporteren is genoeg, opnieuw uploaden hoeft niet.
+- Nieuwe test: logo met drie gestapelde uitsneden en een kleurverloop moet met de juiste vorm in de export komen.
+
 # Gangsheet Builder v2.66.6 · 14-12-2026
 
 Te uploaden: app.js, index.html

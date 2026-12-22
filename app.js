@@ -213,6 +213,9 @@ const I18N = {
     pdfGenerating:'PDF wordt aangemaakt…',
     pdfSaved:'opgeslagen · 300 DPI',
     addLogoFirst:'Voeg eerst een logo toe',
+    ratioOffFound:'Logo uit verhouding',
+    ratioOffBody:n=> n===1 ? 'Dit logo is uitgerekt of ingedrukt en komt zo in de export:' : `${n} logo's zijn uitgerekt of ingedrukt en komen zo in de export:`,
+    ratioOffHint:'Herstellen: klik het logo aan en typ de breedte of hoogte opnieuw in, met het slotje dicht.',
     lowResFound:'Lage resolutie gevonden',
     lowResBody:'logo(s) zijn onder 300 DPI en kunnen wazig printen. Toch exporteren?',
     lowResOk:'Toch exporteren',
@@ -490,6 +493,9 @@ const I18N = {
     pdfGenerating:'Generating PDF…',
     pdfSaved:'saved · 300 DPI',
     addLogoFirst:'Add a logo first',
+    ratioOffFound:'Logo out of proportion',
+    ratioOffBody:n=> n===1 ? 'This logo is stretched or squeezed and will be exported like that:' : `${n} logos are stretched or squeezed and will be exported like that:`,
+    ratioOffHint:'To fix: select the logo and retype its width or height with the lock closed.',
     lowResFound:'Low resolution found',
     lowResBody:'logo(s) are below 300 DPI and may print blurry. Export anyway?',
     lowResOk:'Export anyway',
@@ -846,6 +852,11 @@ const canvas = new fabric.Canvas('canvas', {
   preserveObjectStacking: true,
   selection: true,
 });
+// Fabric schaalt met Shift ingedrukt juist NIET proportioneel. Zo raakten
+// logo's ongemerkt uit verhouding (v2.66.8). Slepen is altijd proportioneel;
+// een afwijkende verhouding kan alleen nog bewust via de maatvelden met het
+// slotje open.
+canvas.uniScaleKey = null;
 
 // Props serialized with canvas.toJSON — used by undo, clone, and export.
 // NOTE: _svgSource is EXCLUDED from undo serialization (FABRIC_UNDO_PROPS) to save
@@ -856,7 +867,8 @@ const FABRIC_EXTRA_PROPS = [
   '_mmW','_mmH','_mmLeft','_mmTop','_isFillTile','_svgSource',
   '_embeddedRasterW','_embeddedRasterH','_vectorOrigin','_recolored','_hasGradients',
   '_pdfPageW','_pdfPageH','_rasterEdited','_hasAppliedOutline','_textParams','_pdfCropBox','_pdfHasLayers','_cmykColorMap','_hiFiVector',
-  '_userGroup'   // v2.64.0: groep op het vel (blijft bewaard in undo en .gsb-opdrachten)
+  '_userGroup',  // v2.64.0: groep op het vel (blijft bewaard in undo en .gsb-opdrachten)
+  '_freeRatio'   // v2.66.8: verhouding bewust losgelaten via de maatvelden (slotje open)
 ];
 const FABRIC_UNDO_PROPS = FABRIC_EXTRA_PROPS.filter(p => p !== '_svgSource');
 
@@ -3237,6 +3249,66 @@ function _svgExportRisk(svgText){
   return null;
 }
 
+/* Gestapelde clips uit elkaar halen (v2.66.7).
+   Een <clipPath> mag zelf een clip-path hebben: de uitsnede is dan de
+   doorsnede van beide. pdf.js (SVGGraphics) schrijft dat zo zodra een PDF
+   meerdere clips achter elkaar zet. Cairo/Inkscape doet dat bij elk
+   kleurverloop: kader → vorm van het logo → vlak van het verloop.
+   svg2pdf 2.2.0 volgt die verwijzing niet en past alleen de laatste clip
+   toe. De vorm van het logo viel dan weg en het verloop kwam als kaal
+   gedraaid vlak in de drukproef en de print-ready PDF.
+
+   Oplossing: elk element dat zo'n ketting gebruikt in geneste groepen
+   zetten, één groep per schakel. Dat kan svg2pdf wél, en het is hetzelfde
+   beeld. Een transform op het element verhuist naar de buitenste groep,
+   want alle clips in de ketting gelden in het assenstelsel van het element. */
+function _svgUnchainClipPaths(svgEl){
+  const SVGNS = 'http://www.w3.org/2000/svg';
+  const doc = svgEl.ownerDocument;
+  const refOf = el => {
+    const v = el.getAttribute('clip-path') || (el.style && el.style.clipPath) || '';
+    const m = /url\(\s*["']?#([^"')\s]+)["']?\s*\)/.exec(v);
+    return m ? m[1] : null;
+  };
+  const clips = new Map();
+  for(const cp of svgEl.querySelectorAll('clipPath')){
+    const id = cp.getAttribute('id');
+    if(id) clips.set(id, cp);
+  }
+  const parentOf = new Map();
+  for(const [id, cp] of clips){
+    const r = refOf(cp);
+    if(r && r !== id && clips.has(r)) parentOf.set(id, r);
+  }
+  if(!parentOf.size) return 0;
+
+  let n = 0;
+  for(const el of Array.from(svgEl.querySelectorAll('[clip-path], [style*="clip-path"]'))){
+    if(el.localName === 'clipPath' || !el.parentNode || el === svgEl) continue;
+    const id = refOf(el);
+    if(!id || !parentOf.has(id)) continue;
+    let outer = el;
+    const seen = new Set([id]);
+    for(let p = parentOf.get(id); p && !seen.has(p); p = parentOf.get(p)){
+      seen.add(p);
+      const g = doc.createElementNS(SVGNS, 'g');
+      g.setAttribute('clip-path', `url(#${p})`);
+      outer.parentNode.replaceChild(g, outer);
+      g.appendChild(outer);
+      outer = g;
+    }
+    const tf = el.getAttribute('transform');
+    if(tf && outer !== el){ el.removeAttribute('transform'); outer.setAttribute('transform', tf); }
+    n++;
+  }
+  for(const id of parentOf.keys()){
+    const cp = clips.get(id);
+    cp.removeAttribute('clip-path');
+    if(cp.style && cp.style.clipPath) cp.style.clipPath = '';
+  }
+  return n;
+}
+
 function loadSvg(svgText, name, extra, presetSpot){
   // Kleurnotaties die svg2pdf niet aankan meteen platslaan (v2.57.0),
   // zodat _svgSource, de kleurherkenning en de export dezelfde waarden zien.
@@ -3725,20 +3797,66 @@ function _debouncedUiRebuild(){
 
 /* Visual mm dimensions: at 90°/270° these are swapped vs logical _mmW/_mmH.
    Use whenever you need the axis-aligned bounding box in mm (e.g. extent calcs). */
-function visMmW(o){ const a=((o.angle||0)%360+360)%360; return (a>45&&a<135)||(a>225&&a<315)?o._mmH:o._mmW; }
-function visMmH(o){ const a=((o.angle||0)%360+360)%360; return (a>45&&a<135)||(a>225&&a<315)?o._mmW:o._mmH; }
+/* v2.66.8: geldt nu voor elke hoek (handmatige modus), niet alleen 0/90/180/270.
+   Bij een rechte hoek is de uitkomst dezelfde als voorheen. */
+function _visMm(mmW, mmH, angle){
+  const a = (((angle || 0) % 360) + 360) % 360;
+  if(a % 90 === 0) return (a === 90 || a === 270) ? { w: mmH, h: mmW } : { w: mmW, h: mmH };
+  const r = a * Math.PI / 180, c = Math.abs(Math.cos(r)), s = Math.abs(Math.sin(r));
+  return { w: mmW * c + mmH * s, h: mmW * s + mmH * c };
+}
+function visMmW(o){ return _visMm(o._mmW, o._mmH, o.angle).w; }
+function visMmH(o){ return _visMm(o._mmW, o._mmH, o.angle).h; }
+
+/* Logische (ongedraaide) maat van een logo in mm, uit breedte x schaal.
+   Tot v2.66.8 kwam die uit het omhullende vak. Dat klopt alleen bij 0/90/180/270:
+   bij een vrije hoek is het vak groter dan het logo, en werd het logo bij de
+   volgende herindeling echt vervormd. Werkt ook binnen een meervoudige selectie. */
+function _logicalMm(o){
+  const d = fabric.util.qrDecompose(o.calcTransformMatrix());
+  return { w: (o.width * Math.abs(d.scaleX)) / displayPxPerMm, h: (o.height * Math.abs(d.scaleY)) / displayPxPerMm };
+}
+
+/* Verhouding (breedte/hoogte) die het logo van zichzelf heeft. */
+function _refRatios(o){
+  const out = [];
+  if(o._naturalW > 0 && o._naturalH > 0) out.push(o._naturalW / o._naturalH);
+  if(o.width > 0 && o.height > 0) out.push(o.width / o.height);
+  return out;
+}
+/* Hoeveel wijkt de maat op het vel af van de eigen verhouding? 0 = klopt.
+   We nemen de kleinste afwijking: kopieen als PNG hebben afgeronde pixelmaten. */
+function _ratioDeviation(o){
+  if(!(o._mmW > 0 && o._mmH > 0)) return 0;
+  const refs = _refRatios(o);
+  if(!refs.length) return 0;
+  const cur = o._mmW / o._mmH;
+  return Math.min(...refs.map(r => Math.abs(cur / r - 1)));
+}
+const RATIO_TOLERANCE = 0.03;
+/* Logo's die uit verhouding staan, een regel per logo (niet per kopie). */
+function _ratioOffLogos(){
+  const seen = new Map();
+  canvas.getObjects().forEach(o => {
+    if(!o._mmW) return;
+    const oid = o._originalId || o._id;
+    if(seen.has(oid)) return;
+    const dev = _ratioDeviation(o);
+    if(dev > RATIO_TOLERANCE) seen.set(oid, { name: o._name || ('logo ' + oid), mmW: o._mmW, mmH: o._mmH, dev });
+  });
+  return [...seen.values()];
+}
 
 function syncMmFromPx(obj){
   // Use axis-aligned bounding rect for position.
   const r = obj.getBoundingRect(true, true);
   obj._mmLeft = r.left / displayPxPerMm;
   obj._mmTop  = r.top  / displayPxPerMm;
-  // Bounding rect gives VISUAL (axis-aligned) dims. At 90°/270° these are
-  // swapped vs logical dims. _mmW/_mmH must always be LOGICAL (unrotated).
-  const a = ((obj.angle || 0) % 360 + 360) % 360;
-  const swapped = (a > 45 && a < 135) || (a > 225 && a < 315);
-  obj._mmW = (swapped ? r.height : r.width)  / displayPxPerMm;
-  obj._mmH = (swapped ? r.width  : r.height) / displayPxPerMm;
+  // _mmW/_mmH are ALWAYS LOGICAL (unrotated): uit de schaal, niet uit het
+  // omhullende vak (v2.66.8, zie _logicalMm).
+  const lm = _logicalMm(obj);
+  obj._mmW = lm.w;
+  obj._mmH = lm.h;
   autoExtendIfNeeded();
   _debouncedUiRebuild();
   // NB: checkDpi is fired from placeImage and setSizeMm, not here — moving
@@ -5535,7 +5653,14 @@ function setSizeMm(dim, val){
 
   let newW, newH;
   if(_ratioLocked){
-    const ratio = obj._mmW / obj._mmH;
+    // v2.66.8: slotje dicht = de verhouding van het logo zelf. Staat een logo
+    // uit verhouding, dan herstelt een maat intypen dat. Alleen als de
+    // verhouding bewust is losgelaten (slotje open) blijft die behouden.
+    let ratio = obj._mmW / obj._mmH;
+    if(!obj._freeRatio && _ratioDeviation(obj) > RATIO_TOLERANCE){
+      const refs = _refRatios(obj);
+      if(refs.length) ratio = refs[0];
+    }
     if(dim==='w'){ newW = val; newH = val / ratio; }
     else { newH = val; newW = val * ratio; }
   } else {
@@ -5549,6 +5674,7 @@ function setSizeMm(dim, val){
   siblings.forEach(o => {
     o._mmW = newW;
     o._mmH = newH;
+    if(!_ratioLocked) o._freeRatio = true;
     o.scaleX = (newW * displayPxPerMm) / o.width;
     o.scaleY = (newH * displayPxPerMm) / o.height;
     o.setCoords();
@@ -7407,6 +7533,15 @@ async function runPdfExport(withBackground = false){
     if(!ok) return;
   }
 
+  // Logo's die uit verhouding staan (v2.66.8): niet stil vervormd drukken.
+  const ratioOff = _ratioOffLogos();
+  if(ratioOff.length > 0){
+    const names = ratioOff.slice(0, 5).map(l => `${l.name} (${(l.mmW/10).toFixed(1)} × ${(l.mmH/10).toFixed(1)} cm)`).join(', ')
+      + (ratioOff.length > 5 ? ` +${ratioOff.length - 5}` : '');
+    const ok = await confirmModal(t('ratioOffFound'), `${t('ratioOffBody', ratioOff.length)} ${names}. ${t('ratioOffHint')}`, {okLabel:t('lowResOk')});
+    if(!ok) return;
+  }
+
   showPdfProgress(true);
   await new Promise(r => setTimeout(r, 400));
 
@@ -7751,15 +7886,14 @@ async function runPdfExport(withBackground = false){
     function drawAtTile(embeddedObj, tile, isPage){
       const angle = ((tile.angle % 360) + 360) % 360;
       const hasRotation = angle > 0.1 && angle < 359.9;
-      const swapped = isDimSwapped(angle);
-
       // _mmW/_mmH are ALWAYS LOGICAL (unrotated) dimensions.
       // Source = logical = what pdf-lib should draw at (no swap).
       const srcWPt = tile.mmW * MM_TO_PT;
       const srcHPt = tile.mmH * MM_TO_PT;
       // Visual bounding box (after rotation) — swap when rotated
-      const bboxWPt = (swapped ? tile.mmH : tile.mmW) * MM_TO_PT;
-      const bboxHPt = (swapped ? tile.mmW : tile.mmH) * MM_TO_PT;
+      const vis = _visMm(tile.mmW, tile.mmH, angle);   // v2.66.8: klopt bij elke hoek
+      const bboxWPt = vis.w * MM_TO_PT;
+      const bboxHPt = vis.h * MM_TO_PT;
 
       if(!hasRotation){
         // 0°: draw directly at bounding box position
@@ -7882,6 +8016,12 @@ async function runPdfExport(withBackground = false){
             const ah = parseFloat(svgEl.getAttribute('height')) || 100;
             svgEl.setAttribute('viewBox', `0 0 ${aw} ${ah}`);
           }
+
+          // Gestapelde clips (clipPath met eigen clip-path) kan svg2pdf niet
+          // aan; hier omzetten naar geneste groepen (v2.66.7). Bewust bij de
+          // export, zodat ook al opgeslagen projecten goed uitkomen.
+          const unchained = _svgUnchainClipPaths(svgEl);
+          if(unchained) console.log(`[GSB SVG] ${grp.sample._name || oid}: ${unchained} gestapelde clip(s) omgezet naar geneste groepen`);
 
           // 3. Read viewBox — this is the SVG's native coordinate system.
           const vbParts = svgEl.getAttribute('viewBox').split(/[\s,]+/).map(Number);
@@ -8033,9 +8173,9 @@ async function runPdfExport(withBackground = false){
               // tegel naar drawAtTile, die het HELE artboard (met wit) in de
               // tegel perste. Gevolg: vervormde logo's zodra de opvul-functie
               // ze kantelde, wat op A3/A4/A5 veel vaker gebeurt dan op DTF.
-              const swp = isDimSwapped(ang);
-              const bW = (swp ? tile.mmH : tile.mmW) * MM_TO_PT;
-              const bH = (swp ? tile.mmW : tile.mmH) * MM_TO_PT;
+              const visT = _visMm(tile.mmW, tile.mmH, ang);   // v2.66.8: klopt bij elke hoek
+              const bW = visT.w * MM_TO_PT;
+              const bH = visT.h * MM_TO_PT;
               const cx = tile.mmLeft * MM_TO_PT + bW / 2 + offsetXPt;
               const cy = pageHPt - (tile.mmTop * MM_TO_PT + bH / 2) - offsetYPt;
               // Ongedraaide (logische) tegel, gecentreerd op het midden van de bbox
@@ -8886,6 +9026,7 @@ function _updateManualModeUI(){
   const badge = document.getElementById('manualBadge');
   if(cb) cb.checked = state.manualMode;
   if(badge) badge.classList.toggle('active', state.manualMode);
+  _styleGroupSelection();   // draaihendel van een selectie volgt de modus (v2.66.8)
 }
 
 const _manualToggle = document.getElementById('manualModeToggle');
@@ -8956,10 +9097,9 @@ function _syncMemberMm(o){
   const px = displayPxPerMm;
   o._mmLeft = r.left / px;
   o._mmTop  = r.top / px;
-  const a = (((o.angle || 0) + (o.group ? (o.group.angle || 0) : 0)) % 360 + 360) % 360;
-  const swapped = (a > 45 && a < 135) || (a > 225 && a < 315);
-  o._mmW = (swapped ? r.height : r.width) / px;
-  o._mmH = (swapped ? r.width : r.height) / px;
+  const lm = _logicalMm(o);   // v2.66.8: uit de schaal, klopt bij elke hoek
+  o._mmW = lm.w;
+  o._mmH = lm.h;
 }
 
 function _newGroupId(){ return 'ug' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
@@ -8988,6 +9128,9 @@ function _selectObjects(objs){
 function _styleGroupSelection(){
   const a = canvas.getActiveObject();
   if(a && a.type === 'activeSelection'){
+    // v2.66.8: zijhendels uit (die schalen niet-proportioneel) en buiten de
+    // handmatige modus geen vrije draaihendel; draaien kan met de knop.
+    a.setControlsVisibility({ mt:false, mb:false, ml:false, mr:false, mtr: !!state.manualMode });
     a.borderDashArray = _selectionGroupId(a._objects) ? [7, 4] : null;
     canvas.requestRenderAll();
   }
